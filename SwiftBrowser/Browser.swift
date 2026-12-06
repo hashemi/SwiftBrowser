@@ -10,21 +10,6 @@ import SwiftUI
 
 typealias LayoutElement = (Double, Double, String, NSFont)
 
-func load(url: URL) async throws -> [LayoutElement] {
-    let (data, response) = try await URLSession.shared.data(from: url)
-
-    guard
-        let body = String(data: data, encoding: .utf8),
-        let response = response as? HTTPURLResponse,
-        response.statusCode == 200
-    else {
-        return []
-    }
-    
-    let node = HTMLParser(body: body).parse()
-    return Layout(tree: node).displayList
-}
-
 extension NSFont {
     func measure(_ string: String) -> CGFloat {
         let attributedString = NSAttributedString(string: string, attributes: [.font: self])
@@ -224,13 +209,34 @@ class HTMLParser {
     }
 }
 
-struct Layout {
+protocol LayoutNode {}
+
+struct DocumentLayout: LayoutNode {
+    var parent: (any LayoutNode)? = nil
+    var children: [any LayoutNode] = []
+
+    let node: Node
+    
+    mutating func layout() {
+        let child = BlockLayout(node: node, parent: self, previous: nil)
+    }
+
+    let description = "DocumentLayout"
+}
+
+struct BlockLayout: LayoutNode {
+    
     enum Weight { case regular, bold }
     enum Style { case roman, italic }
-
+    
+    var node: any Node
+    var parent: (any LayoutNode)?
+    var previous: (any LayoutNode)?
+    var children: [any LayoutNode] = []
+    
     var displayList: [LayoutElement] = []
     var line: [(Double, String, NSFont)] = []
-
+    
     var cursorX = HSTEP
     var cursorY = VSTEP
     var weight = Weight.regular
@@ -249,16 +255,11 @@ struct Layout {
         }
     }
     
-    init(tree: Node) {
-        recurse(tree)
-        flush()
-    }
-    
     private mutating func word(_ word: String) {
         let w = font.measure(word)
         line.append((cursorX, word, font))
         cursorX += w + font.measure(" ")
-
+        
         if cursorX + w > WIDTH - HSTEP {
             flush()
         }
@@ -296,7 +297,7 @@ struct Layout {
             let y = baseline - font.ascender
             displayList.append((x, y, word, font))
         }
-
+        
         let maxDescent = line.map(\.2).map(\.descender).max()!
         cursorY = baseline + 1.25 * maxDescent
         cursorX = HSTEP
@@ -319,6 +320,8 @@ struct Layout {
             fatalError("Unrecognized node type")
         }
     }
+    
+    let description = "BlockLayout"
 }
 
 let WIDTH = 800.0
@@ -333,8 +336,20 @@ class FlippedView: NSView {
 }
 
 struct Browser: NSViewRepresentable {
-    var content: [LayoutElement] = []
-    var scroll: Double
+    let content: String
+    let document: Layout
+    let displayList: [LayoutElement]
+    let scroll: Double
+
+    init(content: String, scroll: Double) {
+        let node = HTMLParser(body: content).parse()
+
+        self.content = content
+        self.scroll = scroll
+        self.document = Layout(tree: node)
+        self.document.layout()
+        self.displayList = document.displayList
+    }
     
     func makeNSView(context: Context) -> some NSView {
         let view = FlippedView(frame: CGRect(x: 0, y: 0, width: WIDTH, height: HEIGHT))
@@ -350,7 +365,7 @@ struct Browser: NSViewRepresentable {
         let parentLayer = view.layer!
         parentLayer.sublayers = []
         
-        for (x, y, c, f) in content {
+        for (x, y, c, f) in displayList {
             if y > scroll + HEIGHT { continue }
             if y + VSTEP < scroll { continue }
             
